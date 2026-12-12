@@ -1,4 +1,64 @@
-/target
+# Build output
+/target/
+**/*.rs.bk
+debug/
 
+# Release artifacts (built locally, attached to GitHub Releases separately)
 /release/
 /VulnCore-Windows-x64-Release.zip
+
+# Local VulnCore runtime data (never commit scan results, DBs, or reports)
+*.db
+*.db-shm
+*.db-wal
+vulncore.db*
+cve-cache.json
+baseline.json
+vulncore-report.json
+vulncore-report.html
+report.json
+report.csv
+report.html
+*.log
+logs/
+
+# Secrets and local configuration
+.env
+.env.local
+.env.production
+.env.*.local
+*.local.toml
+secrets.toml
+credentials*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# Caches and temp files
+.cache/
+tmp/
+temp/
+*.tmp
+*.bak
+*~
+.DS_Store
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+.project
+.settings/
+.classpath
+
+# OS / dumps / crash reports
+Thumbs.db
+*.dmp
+*.dump
+crash-*.txt
+hs_err_pid*
+
+# Agent working spec (local only, not part of the product)
+волнкор.md

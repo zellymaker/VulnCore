@@ -42,18 +42,22 @@ export component MainWindow inherits Window {
 
         HorizontalLayout {
             spacing: 8px;
-            Button { text: "Dashboard"; clicked => { root.page = 0; } }
-            Button { text: "Software Inventory"; clicked => { root.page = 1; } }
-            Button { text: "Vulnerabilities"; clicked => { root.page = 2; } }
-            Button { text: "Windows Audit"; clicked => { root.page = 3; } }
-            Button { text: "Integrity"; clicked => { root.page = 4; root.check-integrity(); } }
-            Button { text: "History"; clicked => { root.page = 5; root.refresh-history(); } }
-            Button { text: "Reports"; clicked => { root.page = 6; } }
-            Button { text: "Settings"; clicked => { root.page = 7; } }
-            Button { text: "Scan Now"; clicked => { root.scan-now(); } }
-            Button { text: "Refresh Audit"; clicked => { root.refresh-audit(); } }
-            Button { text: "Export Report"; clicked => { root.export-report(); } }
-            Button { text: "Clear"; clicked => { root.clear-results(); } }
+            Button { height: 36px; text: "Dashboard"; clicked => { root.page = 0; } }
+            Button { height: 36px; text: "Software Inventory"; clicked => { root.page = 1; } }
+            Button { height: 36px; text: "Vulnerabilities"; clicked => { root.page = 2; } }
+            Button { height: 36px; text: "Windows Audit"; clicked => { root.page = 3; } }
+            Button { height: 36px; text: "Integrity"; clicked => { root.page = 4; root.check-integrity(); } }
+            Button { height: 36px; text: "History"; clicked => { root.page = 5; root.refresh-history(); } }
+            Button { height: 36px; text: "Reports"; clicked => { root.page = 6; } }
+            Button { height: 36px; text: "Settings"; clicked => { root.page = 7; } }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button { height: 36px; text: "Scan Now"; clicked => { root.scan-now(); } }
+            Button { height: 36px; text: "Refresh Audit"; clicked => { root.refresh-audit(); } }
+            Button { height: 36px; text: "Export Report"; clicked => { root.export-report(); } }
+            Button { height: 36px; text: "Clear"; clicked => { root.clear-results(); } }
         }
 
         if root.page == 0: VerticalLayout {
@@ -128,7 +132,7 @@ export component MainWindow inherits Window {
         if root.page == 6: VerticalLayout {
             spacing: 8px;
             Text { text: "Reports are generated from the current directory scan as JSON and HTML (Export Report button). PDF: open the HTML report in a browser and Print to PDF."; color: #e8e8e8; wrap: word-wrap; }
-            Button { text: "Export Report"; clicked => { root.export-report(); } }
+            Button { height: 36px; text: "Export Report"; clicked => { root.export-report(); } }
         }
 
         if root.page == 7: ScrollView {

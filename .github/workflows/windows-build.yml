@@ -9,6 +9,10 @@ on:
   push:
     tags: ["v*"]
 
+# Least privilege: build artifacts only, no write access to the repo.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
