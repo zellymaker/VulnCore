@@ -23,6 +23,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install Slint Linux system dependencies
+        # The Slint winit/femtovg stack probes pkg-config for fontconfig,
+        # xkbcommon and wayland at build-script time; ubuntu-latest does
+        # not ship the -dev packages, which fails clippy before any lint.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfontconfig1-dev libxkbcommon-dev libwayland-dev
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -40,7 +47,7 @@ jobs:
         with:
           fetch-depth: 0 # gitleaks scans history
       - name: RustSec audit
-        uses: rustsec/audit-check@v2.1.0
+        uses: rustsec/audit-check@v2
       - name: cargo deny
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
