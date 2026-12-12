@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 use std::path::Path;
 use std::rc::Rc;
 use vulncore::deps;
@@ -83,6 +85,15 @@ fn apply_scan(ui: &MainWindow, report: &ScanReport) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Default to Slint's software renderer unless the user picked a backend.
+    // The OpenGL (femtovg) renderer panics with "Could not find any matching
+    // GL configuration" on machines without a usable GL context (VMs, RDP,
+    // stripped drivers), which looks like the app instantly closing. The
+    // software renderer needs no GPU and is plenty for this dashboard.
+    // Override with SLINT_BACKEND=winit (OpenGL) or =qt etc. if desired.
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        std::env::set_var("SLINT_BACKEND", "software");
+    }
     let ui = MainWindow::new()?;
     let info = vulncore::windows_audit::system_info();
     ui.set_settings_text(
@@ -238,6 +249,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_status_text("Cleared.".into());
     });
 
-    ui.run()?;
-    Ok(())
+    match ui.run() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // GUI-subsystem binary has no console: leave a log behind so a
+            // failed start is diagnosable after the fact.
+            let _ = std::fs::write(
+                "vulncore-gui.log",
+                format!(
+                    "VulnCore GUI failed to run: {e}\nSLINT_BACKEND={:?}\n",
+                    std::env::var("SLINT_BACKEND")
+                ),
+            );
+            let _ = std::fs::write(
+                std::env::temp_dir().join("vulncore-gui.log"),
+                format!("VulnCore GUI failed to run: {e}\n"),
+            );
+            Err(e.to_string().into())
+        }
+    }
 }
