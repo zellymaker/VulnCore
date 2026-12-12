@@ -39,6 +39,49 @@ fn string_model(rows: Vec<String>) -> Rc<slint::VecModel<slint::SharedString>> {
     ))
 }
 
+fn apply_scan(ui: &MainWindow, report: &ScanReport) {
+    let critical = report
+        .findings
+        .iter()
+        .filter(|f| f.risk.level == RiskLevel::Critical)
+        .count();
+    ui.set_inventory_count(report.inventory_count.to_string().into());
+    ui.set_findings_count(report.finding_count.to_string().into());
+    ui.set_critical_count(critical.to_string().into());
+    ui.set_inventory_items(
+        string_model(
+            report
+                .inventory
+                .iter()
+                .map(|e| format!("{} {}  ({})", e.name, e.version, e.source))
+                .collect(),
+        )
+        .into(),
+    );
+    ui.set_findings_items(
+        string_model(
+            report
+                .findings
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{} {} {} — {} ({})",
+                        f.cve_id, f.software, f.installed_version, f.status, f.risk.level
+                    )
+                })
+                .collect(),
+        )
+        .into(),
+    );
+    ui.set_status_text(
+        format!(
+            "Scan complete: {} inventory items, {} findings. Source: {}",
+            report.inventory_count, report.finding_count, report.intelligence_source
+        )
+        .into(),
+    );
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = MainWindow::new()?;
     let info = vulncore::windows_audit::system_info();
@@ -51,50 +94,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into(),
     );
 
+    // Heavy work (scan / export / history / integrity hashing) runs on a
+    // worker thread and only touches the UI via invoke_from_event_loop,
+    // so the interface never freezes on a large tree or database.
     let weak = ui.as_weak();
     ui.on_scan_now(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let report = run_scan();
-        let critical = report
-            .findings
-            .iter()
-            .filter(|f| f.risk.level == RiskLevel::Critical)
-            .count();
-        ui.set_inventory_count(report.inventory_count.to_string().into());
-        ui.set_findings_count(report.finding_count.to_string().into());
-        ui.set_critical_count(critical.to_string().into());
-        ui.set_inventory_items(
-            string_model(
-                report
-                    .inventory
-                    .iter()
-                    .map(|e| format!("{} {}  ({})", e.name, e.version, e.source))
-                    .collect(),
-            )
-            .into(),
-        );
-        ui.set_findings_items(
-            string_model(
-                report
-                    .findings
-                    .iter()
-                    .map(|f| {
-                        format!(
-                            "{} {} {} — {} ({})",
-                            f.cve_id, f.software, f.installed_version, f.status, f.risk.level
-                        )
-                    })
-                    .collect(),
-            )
-            .into(),
-        );
-        ui.set_status_text(
-            format!(
-                "Scan complete: {} inventory items, {} findings. Source: {}",
-                report.inventory_count, report.finding_count, report.intelligence_source
-            )
-            .into(),
-        );
+        ui.set_status_text("Scanning...".into());
+        let weak2 = weak.clone();
+        std::thread::spawn(move || {
+            let report = run_scan();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    apply_scan(&ui, &report);
+                }
+            });
+        });
     });
 
     let weak = ui.as_weak();
@@ -119,82 +134,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak = ui.as_weak();
     ui.on_export_report(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let report = run_scan();
-        let json = report.to_json().unwrap_or_default();
-        let html = report.to_html();
-        match (
-            std::fs::write("vulncore-report.json", &json),
-            std::fs::write("vulncore-report.html", &html),
-        ) {
-            (Ok(()), Ok(())) => ui.set_status_text(
-                format!(
+        ui.set_status_text("Exporting report...".into());
+        let weak2 = weak.clone();
+        std::thread::spawn(move || {
+            let report = run_scan();
+            let json = report.to_json().unwrap_or_default();
+            let html = report.to_html();
+            let msg = match (
+                std::fs::write("vulncore-report.json", &json),
+                std::fs::write("vulncore-report.html", &html),
+            ) {
+                (Ok(()), Ok(())) => format!(
                     "Wrote vulncore-report.json and vulncore-report.html ({} findings).",
                     report.finding_count
-                )
-                .into(),
-            ),
-            (Err(e), _) | (_, Err(e)) => {
-                ui.set_status_text(format!("Export failed: {e}").into());
-            }
-        }
+                ),
+                (Err(e), _) | (_, Err(e)) => format!("Export failed: {e}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    ui.set_status_text(msg.into());
+                }
+            });
+        });
     });
 
     let weak = ui.as_weak();
     ui.on_refresh_history(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if !Path::new("vulncore.db").exists() {
-            ui.set_status_text(
-                "No vulncore.db in current directory. Run a CLI scan with --db vulncore.db first."
-                    .into(),
-            );
-            return;
-        }
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let lines = match rt {
-            Ok(rt) => rt.block_on(async {
-                match vulncore::store::Store::open("vulncore.db").await {
-                    Ok(store) => match store.list_scans().await {
-                        Ok(scans) => scans.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-                        Err(e) => vec![format!("history error: {e}")],
-                    },
-                    Err(e) => vec![format!("database error: {e}")],
+        ui.set_status_text("Loading history...".into());
+        let weak2 = weak.clone();
+        std::thread::spawn(move || {
+            let (lines, msg): (Vec<String>, String) = if !Path::new("vulncore.db").exists() {
+                (Vec::new(), "No vulncore.db in current directory. Run a CLI scan with --db vulncore.db first.".to_string())
+            } else {
+                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(rt) => rt.block_on(async {
+                        match vulncore::store::Store::open("vulncore.db").await {
+                            Ok(store) => match store.list_scans().await {
+                                Ok(scans) => {
+                                    let n = scans.len();
+                                    (scans.iter().map(|s| s.to_string()).collect(), format!("Loaded {n} scan history entries from vulncore.db"))
+                                }
+                                Err(e) => (vec![format!("history error: {e}")], "History load failed".to_string()),
+                            },
+                            Err(e) => (vec![format!("database error: {e}")], "Database open failed".to_string()),
+                        }
+                    }),
+                    Err(e) => (vec![format!("runtime error: {e}")], "Runtime start failed".to_string()),
                 }
-            }),
-            Err(e) => vec![format!("runtime error: {e}")],
-        };
-        let n = lines.len();
-        ui.set_history_items(string_model(lines).into());
-        ui.set_status_text(format!("Loaded {n} scan history entries from vulncore.db").into());
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    ui.set_history_items(string_model(lines).into());
+                    ui.set_status_text(msg.into());
+                }
+            });
+        });
     });
 
     let weak = ui.as_weak();
     ui.on_check_integrity(move || {
         let Some(ui) = weak.upgrade() else { return };
-        match std::fs::read_to_string("baseline.json") {
-            Ok(text) => match serde_json::from_str::<vulncore::integrity::Baseline>(&text) {
-                Ok(base) => {
-                    let excludes = vec!["target".to_string(), ".git".to_string()];
-                    match vulncore::integrity::compare_baseline_excluding(Path::new("."), &base, &excludes) {
-                        Ok(changes) => {
-                            let n = changes.len();
-                            ui.set_integrity_items(string_model(
-                                changes.iter().map(|c| format!("{:?} {}", c.kind, c.path)).collect(),
-                            ).into());
-                            ui.set_status_text(
-                                format!("Integrity check done: {n} change(s) vs baseline.json (target/ and .git/ excluded)").into(),
-                            );
+        ui.set_status_text("Checking integrity...".into());
+        let weak2 = weak.clone();
+        std::thread::spawn(move || {
+            let (lines, msg): (Vec<String>, String) = match std::fs::read_to_string("baseline.json") {
+                Ok(text) => match serde_json::from_str::<vulncore::integrity::Baseline>(&text) {
+                    Ok(base) => {
+                        let excludes = vec!["target".to_string(), ".git".to_string()];
+                        match vulncore::integrity::compare_baseline_excluding(Path::new("."), &base, &excludes) {
+                            Ok(changes) => {
+                                let n = changes.len();
+                                (changes.iter().map(|c| format!("{:?} {}", c.kind, c.path)).collect(),
+                                 format!("Integrity check done: {n} change(s) vs baseline.json (target/ and .git/ excluded)"))
+                            }
+                            Err(e) => (Vec::new(), format!("Integrity check failed: {e}")),
                         }
-                        Err(e) => ui.set_status_text(format!("Integrity check failed: {e}").into()),
                     }
+                    Err(e) => (Vec::new(), format!("baseline.json unreadable: {e}")),
+                },
+                Err(_) => (Vec::new(), "No baseline.json in current directory. Create one with: vulncore baseline . --out baseline.json".to_string()),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    ui.set_integrity_items(string_model(lines).into());
+                    ui.set_status_text(msg.into());
                 }
-                Err(e) => ui.set_status_text(format!("baseline.json unreadable: {e}").into()),
-            },
-            Err(_) => ui.set_status_text(
-                "No baseline.json in current directory. Create one with: vulncore baseline . --out baseline.json".into(),
-            ),
-        }
+            });
+        });
     });
 
     let weak = ui.as_weak();

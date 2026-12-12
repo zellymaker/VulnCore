@@ -45,3 +45,4 @@ required-features = ["gui"]
 [profile.release]
 lto = true
 opt-level = 3
+strip = true

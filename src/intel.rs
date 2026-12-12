@@ -18,6 +18,42 @@ pub enum IntelError {
 
 pub type IntelResult<T> = Result<T, IntelError>;
 
+/// Hard cap on any single feed response body (KEV catalogue is a few MB;
+/// anything larger is treated as hostile/broken, not loaded into memory).
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Read a response body with a hard size cap instead of `resp.json()`,
+/// which buffers unbounded input.
+async fn json_capped(resp: reqwest::Response) -> IntelResult<Value> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut resp = resp;
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(IntelError::Parse(format!(
+                "response exceeds {} byte cap",
+                MAX_RESPONSE_BYTES
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| IntelError::Parse(format!("invalid JSON: {e}")))
+}
+
+fn valid_cve_id(id: &str) -> bool {
+    // CVE-YYYY-NNNN+ : digits only around the dashes, nothing to inject
+    // into the request URL.
+    let Some(rest) = id.strip_prefix("CVE-") else {
+        return false;
+    };
+    let Some((year, num)) = rest.split_once('-') else {
+        return false;
+    };
+    year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[derive(Clone)]
 pub struct FeedClient {
     http: reqwest::Client,
@@ -29,7 +65,7 @@ pub struct FeedClient {
 pub const NVD_DEFAULT: &str = "https://services.nvd.nist.gov/rest/json/cves/2.0";
 pub const OSV_DEFAULT: &str = "https://api.osv.dev/v1";
 pub const KEV_DEFAULT: &str =
-    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities_catalog.json";
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 
 impl Default for FeedClient {
     fn default() -> Self {
@@ -39,11 +75,23 @@ impl Default for FeedClient {
 
 impl FeedClient {
     pub fn new() -> Self {
+        // Redirects: at most 3, and never downgrade https -> http (which
+        // could leak the NVD apiKey header or query data in cleartext).
+        let redirect = reqwest::redirect::Policy::custom(|attempt| {
+            let downgrade = attempt.previous().iter().any(|u| u.scheme() == "https")
+                && attempt.url().scheme() != "https";
+            if downgrade || attempt.previous().len() >= 3 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(redirect)
             .user_agent(concat!("VulnCore/", env!("CARGO_PKG_VERSION")))
             .build()
-            .expect("reqwest client with rustls must build");
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http,
             nvd_base: NVD_DEFAULT.to_string(),
@@ -62,14 +110,16 @@ impl FeedClient {
         let mut last = String::new();
         for attempt in 0..3 {
             let mut req = self.http.get(url);
-            if let Some(k) = api_key {
+            // Never send credentials over cleartext (tests use a local
+            // http mock without a key).
+            if let Some(k) = api_key.filter(|_| url.starts_with("https://")) {
                 req = req.header("apiKey", k);
             }
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
-                        return resp.json::<Value>().await.map_err(IntelError::Http);
+                        return json_capped(resp).await;
                     }
                     last = format!("status {status}");
                     if !(status.as_u16() == 429 || status.is_server_error()) {
@@ -85,13 +135,16 @@ impl FeedClient {
 
     /// Fetch one CVE from NVD by id (e.g. CVE-2024-1234). Key from NVD_API_KEY.
     pub async fn fetch_nvd_cve(&self, cve_id: &str) -> IntelResult<Vec<CveRecord>> {
+        if !valid_cve_id(cve_id) {
+            return Err(IntelError::Parse(format!("invalid CVE id: {cve_id:?}")));
+        }
         let key = std::env::var("NVD_API_KEY").ok().filter(|s| !s.is_empty());
         let url = format!("{}?cveId={}&resultsPerPage=10", self.nvd_base, cve_id);
         let v = self.get_json_retry(&url, key.as_deref()).await?;
         Ok(parse_nvd_response(&v))
     }
 
-    /// Query OSV for one package version. Ecosystem: Cargo|PyPI|npm|Maven|NuGet|Go...
+    /// Query OSV for one package version. Ecosystem: crates.io|PyPI|npm|Maven|NuGet|Go...
     pub async fn query_osv(
         &self,
         name: &str,
@@ -112,7 +165,7 @@ impl FeedClient {
                 .await;
             match resp {
                 Ok(r) if r.status().is_success() => {
-                    let v: Value = r.json().await?;
+                    let v = json_capped(r).await?;
                     return Ok(parse_osv_response(&v));
                 }
                 Ok(r) => {
@@ -184,7 +237,10 @@ fn nvd_ranges(match_obj: &Value) -> Vec<String> {
     }
 }
 
-/// Parse an NVD 2.0 response body into records (one per CVE, first CPE match).
+/// Parse an NVD 2.0 response body into records: one record per distinct
+/// CPE product in the configuration (multi-product CVEs are common, e.g.
+/// CVE-2021-44228 lists Log4j plus many downstream products). Records
+/// share the CVE id and differ by vendor/product.
 pub fn parse_nvd_response(v: &Value) -> Vec<CveRecord> {
     let mut out = Vec::new();
     let Some(items) = v.get("vulnerabilities").and_then(|x| x.as_array()) else {
@@ -200,10 +256,6 @@ pub fn parse_nvd_response(v: &Value) -> Vec<CveRecord> {
         if id.is_empty() {
             continue;
         }
-        let mut vendor = String::new();
-        let mut product = String::new();
-        let mut affected: Vec<String> = Vec::new();
-        let mut cpe: Option<String> = None;
         // NVD nests cpeMatch under configurations[].nodes[] (depth varies):
         // walk the whole configurations tree collecting cpeMatch objects.
         fn collect_matches(v: &Value, out: &mut Vec<Value>) {
@@ -227,18 +279,30 @@ pub fn parse_nvd_response(v: &Value) -> Vec<CveRecord> {
         if let Some(cfg) = cve.get("configurations") {
             collect_matches(cfg, &mut cpe_matches);
         }
+        // (vendor, product, cpe, affected) per distinct criteria string.
+        let mut variants: Vec<(String, String, Option<String>, Vec<String>)> = Vec::new();
+        let mut seen_criteria: Vec<String> = Vec::new();
         for m in &cpe_matches {
-            if let Some(crit) = m.get("criteria").and_then(|x| x.as_str()) {
-                if let Ok(parsed) = Cpe::parse(crit) {
-                    vendor = parsed.vendor.clone();
-                    product = parsed.product.clone();
-                    cpe = Some(crit.to_string());
-                    affected = nvd_ranges(m);
-                    break;
-                }
+            let Some(crit) = m.get("criteria").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if seen_criteria.iter().any(|c| c == crit) {
+                continue;
+            }
+            seen_criteria.push(crit.to_string());
+            if let Ok(parsed) = Cpe::parse(crit) {
+                variants.push((
+                    parsed.vendor.clone(),
+                    parsed.product.clone(),
+                    Some(crit.to_string()),
+                    nvd_ranges(m),
+                ));
             }
         }
-        let references = cve
+        if variants.is_empty() {
+            variants.push((String::new(), String::new(), None, Vec::new()));
+        }
+        let references: Vec<String> = cve
             .get("references")
             .and_then(|r| r.get("url"))
             .and_then(|u| u.as_array())
@@ -248,18 +312,20 @@ pub fn parse_nvd_response(v: &Value) -> Vec<CveRecord> {
                     .collect()
             })
             .unwrap_or_default();
-        out.push(CveRecord {
-            id,
-            vendor,
-            product,
-            affected,
-            cpe,
-            cvss: cvss_of(cve),
-            kev: false,
-            fixed_version: None,
-            references,
-            source: "NVD".to_string(),
-        });
+        for (vendor, product, cpe, affected) in variants {
+            out.push(CveRecord {
+                id: id.clone(),
+                vendor,
+                product,
+                affected,
+                cpe,
+                cvss: cvss_of(cve),
+                kev: false,
+                fixed_version: None,
+                references: references.clone(),
+                source: "NVD".to_string(),
+            });
+        }
     }
     out
 }
@@ -447,6 +513,35 @@ mod tests {
         assert!(r[0].kev);
         assert_eq!(r[0].product, "Log4j");
         assert!(parse_kev_catalogue(&json!({"nope":1})).is_err());
+    }
+
+    #[test]
+    fn nvd_multi_product_cve_yields_per_product_records() {
+        let v = json!({"vulnerabilities":[{"cve":{
+            "id":"CVE-2021-44228",
+            "configurations":[{"nodes":[{"cpeMatch":[
+                {"criteria":"cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*"},
+                {"criteria":"cpe:2.3:h:siemens:router:*:*:*:*:*:*:*","versionEndExcluding":"1.0"},
+                {"criteria":"cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*"}
+            ]}]}],
+            "references":{"url":[]}
+        }}]});
+        let r = parse_nvd_response(&v);
+        // Distinct products kept (duplicated criteria deduped), Log4j present.
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(r
+            .iter()
+            .any(|x| x.product == "log4j" && x.vendor == "apache"));
+        assert!(r.iter().all(|x| x.id == "CVE-2021-44228"));
+    }
+
+    #[test]
+    fn cve_id_validation_blocks_url_injection() {
+        assert!(valid_cve_id("CVE-2021-44228"));
+        assert!(!valid_cve_id("CVE-2021-44228&resultsPerPage=9999"));
+        assert!(!valid_cve_id("x"));
+        assert!(!valid_cve_id("CVE-21-1"));
+        assert!(!valid_cve_id("CVE-2021-"));
     }
 
     /// Real HTTP round-trip against a one-shot local mock server.

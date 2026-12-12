@@ -277,9 +277,22 @@ pub const UNSUPPORTED_HINTS: &[&str] = &[
 
 /// Inventory every supported lock/manifest found directly in `dir` (non-recursive,
 /// read-only). Missing files are simply absent, never an error.
+/// Read a text file capped at 64 MiB: a hostile/corrupt multi-GB lockfile
+/// must not be loaded into memory whole (CWE-400).
+pub fn read_capped(path: &Path) -> Option<String> {
+    const MAX: u64 = 64 * 1024 * 1024;
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > MAX => {
+            eprintln!("warning: {} exceeds 64 MiB cap, skipped", path.display());
+            None
+        }
+        _ => std::fs::read_to_string(path).ok(),
+    }
+}
+
 pub fn inventory_dir(dir: &Path) -> Vec<SoftwareEntry> {
     let mut out = Vec::new();
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    let read = |name: &str| read_capped(&dir.join(name));
     if let Some(t) = read("Cargo.lock") {
         out.extend(parse_cargo_lock(&t));
     }
@@ -323,7 +336,7 @@ pub fn inventory_dir(dir: &Path) -> Vec<SoftwareEntry> {
         for e in entries.flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "csproj") {
-                if let Ok(t) = std::fs::read_to_string(&p) {
+                if let Some(t) = read_capped(&p) {
                     out.extend(parse_csproj(&t));
                 }
             }

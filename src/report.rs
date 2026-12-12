@@ -104,10 +104,18 @@ fn html_escape(s: &str) -> String {
 }
 
 fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    // Spreadsheet formula injection (CWE-1236): a cell starting with
+    // =, +, -, @ (or tab/CR) is executed as a formula by Excel/Sheets.
+    // Neutralise with a leading apostrophe, then apply RFC 4180 quoting.
+    let mut out = String::new();
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        out.push('\'');
+    }
+    out.push_str(s);
+    if out.contains([',', '"', '\n']) {
+        format!("\"{}\"", out.replace('"', "\"\""))
     } else {
-        s.to_string()
+        out
     }
 }
 
@@ -142,5 +150,9 @@ mod tests {
         let html = r.to_html();
         assert!(html.contains("&lt;script&gt;"), "{html}");
         assert!(html.contains("Limitations"));
+        // CWE-1236: formula-leading cells are neutralised.
+        assert_eq!(csv_escape("=2+5+cmd"), "'=2+5+cmd");
+        assert_eq!(csv_escape("@SUM(1)"), "'@SUM(1)");
+        assert_eq!(csv_escape("plain"), "plain");
     }
 }

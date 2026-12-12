@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 pub enum StoreError {
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
+    #[error("corrupt stored data: {0}")]
+    Parse(String),
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -27,11 +29,12 @@ CREATE TABLE IF NOT EXISTS software (
     UNIQUE(name, publisher, version, architecture)
 );
 CREATE TABLE IF NOT EXISTS cves (
-    id TEXT PRIMARY KEY, vendor TEXT NOT NULL DEFAULT '', product TEXT NOT NULL,
+    id TEXT NOT NULL, vendor TEXT NOT NULL DEFAULT '', product TEXT NOT NULL,
     affected_json TEXT NOT NULL DEFAULT '[]', cpe TEXT,
     cvss REAL, kev INTEGER NOT NULL DEFAULT 0, fixed_version TEXT,
     references_json TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(id, vendor, product)
 );
 CREATE INDEX IF NOT EXISTS idx_cves_product ON cves(product);
 CREATE INDEX IF NOT EXISTS idx_cves_vendor_product ON cves(vendor, product);
@@ -108,7 +111,7 @@ impl Store {
             sqlx::query(
                 "INSERT INTO cves (id, vendor, product, affected_json, cpe, cvss, kev, fixed_version, references_json, source, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                 ON CONFLICT(id) DO UPDATE SET vendor=excluded.vendor, product=excluded.product,
+                 ON CONFLICT(id, vendor, product) DO UPDATE SET vendor=excluded.vendor, product=excluded.product,
                    affected_json=excluded.affected_json, cpe=excluded.cpe, cvss=excluded.cvss,
                    kev=excluded.kev, fixed_version=excluded.fixed_version,
                    references_json=excluded.references_json, source=excluded.source, updated_at=datetime('now')",
@@ -134,23 +137,29 @@ impl Store {
         let rows = sqlx::query("SELECT * FROM cves ORDER BY id")
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows
-            .iter()
-            .map(|r| CveRecord {
-                id: r.get("id"),
-                vendor: r.get("vendor"),
-                product: r.get("product"),
-                affected: serde_json::from_str(&r.get::<String, _>("affected_json"))
-                    .unwrap_or_default(),
-                cpe: r.get("cpe"),
-                cvss: r.get("cvss"),
-                kev: r.get::<i64, _>("kev") != 0,
-                fixed_version: r.get("fixed_version"),
-                references: serde_json::from_str(&r.get::<String, _>("references_json"))
-                    .unwrap_or_default(),
-                source: r.get("source"),
+        // Corrupt JSON in the DB is an error, never silently empty data
+        // (which would make affected software look clean).
+        rows.iter()
+            .map(|r| {
+                let bad = |what: &str, e: serde_json::Error| {
+                    StoreError::Parse(format!("cve {:?} {what}: {e}", r.get::<String, _>("id")))
+                };
+                Ok(CveRecord {
+                    id: r.get("id"),
+                    vendor: r.get("vendor"),
+                    product: r.get("product"),
+                    affected: serde_json::from_str(&r.get::<String, _>("affected_json"))
+                        .map_err(|e| bad("affected_json", e))?,
+                    cpe: r.get("cpe"),
+                    cvss: r.get("cvss"),
+                    kev: r.get::<i64, _>("kev") != 0,
+                    fixed_version: r.get("fixed_version"),
+                    references: serde_json::from_str(&r.get::<String, _>("references_json"))
+                        .map_err(|e| bad("references_json", e))?,
+                    source: r.get("source"),
+                })
             })
-            .collect())
+            .collect()
     }
 
     pub async fn save_scan(&self, report: &ScanReport) -> StoreResult<i64> {
@@ -206,6 +215,26 @@ impl Store {
         }
         tx.commit().await?;
         Ok(scan_id)
+    }
+
+    /// Retention: keep only the newest `keep` scans (and their findings),
+    /// so the database cannot grow without bound (CWE-400).
+    pub async fn prune_old_scans(&self, keep: i64) -> StoreResult<u64> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM findings WHERE scan_id NOT IN (SELECT id FROM scans ORDER BY id DESC LIMIT ?)",
+        )
+        .bind(keep)
+        .execute(&mut *tx)
+        .await?;
+        let deleted = sqlx::query(
+            "DELETE FROM scans WHERE id NOT IN (SELECT id FROM scans ORDER BY id DESC LIMIT ?)",
+        )
+        .bind(keep)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(deleted.rows_affected())
     }
 
     pub async fn list_scans(&self) -> StoreResult<Vec<serde_json::Value>> {
@@ -308,17 +337,12 @@ impl Store {
     }
 
     pub async fn load_latest_baseline(&self) -> StoreResult<Option<Baseline>> {
-        let Some(row) = sqlx::query("SELECT MAX(id) AS id FROM baselines")
+        let latest: Option<i64> = sqlx::query_scalar("SELECT MAX(id) FROM baselines")
             .fetch_one(&self.pool)
-            .await?
-            .try_get::<Option<i64>, _>("id")
-            .ok()
-            .flatten()
-        else {
-            return Ok(None);
-        };
+            .await?;
+        let Some(id) = latest else { return Ok(None) };
         let rows = sqlx::query("SELECT path, sha256 FROM baseline_files WHERE baseline_id = ?")
-            .bind(row)
+            .bind(id)
             .fetch_all(&self.pool)
             .await?;
         Ok(Some(
@@ -360,6 +384,13 @@ mod tests {
     use crate::risk::{RiskAssessment, RiskLevel};
 
     #[tokio::test]
+    async fn empty_store_baseline_is_none() {
+        let store = Store::open_memory().await.unwrap();
+        assert!(store.load_latest_baseline().await.unwrap().is_none());
+        assert!(store.load_cves().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn store_roundtrip_and_injection_safe() {
         let store = Store::open_memory().await.unwrap();
         let evil = "x'); DROP TABLE cves; --";
@@ -381,6 +412,23 @@ mod tests {
         let loaded = store.load_cves().await.unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].product, evil); // stored verbatim, table intact
+                                             // Same CVE id, different product: both variants survive (composite PK).
+        store
+            .upsert_cves(&[CveRecord {
+                id: "CVE-2026-1".into(),
+                vendor: "other".into(),
+                product: "other-product".into(),
+                affected: vec![],
+                cpe: None,
+                cvss: None,
+                kev: false,
+                fixed_version: None,
+                references: vec![],
+                source: "TEST".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(store.load_cves().await.unwrap().len(), 2);
 
         let report = ScanReport::new(
             "test",
@@ -417,5 +465,14 @@ mod tests {
         store.save_baseline(&base).await.unwrap();
         let loaded = store.load_latest_baseline().await.unwrap().unwrap();
         assert_eq!(loaded, base);
+
+        // Retention prune keeps only the newest scan.
+        for _ in 0..2 {
+            store.save_scan(&report).await.unwrap();
+        }
+        assert_eq!(store.list_scans().await.unwrap().len(), 3);
+        store.prune_old_scans(1).await.unwrap();
+        assert_eq!(store.list_scans().await.unwrap().len(), 1);
+        assert_eq!(store.latest_findings(10).await.unwrap().len(), 1);
     }
 }

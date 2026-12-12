@@ -10,7 +10,7 @@ cargo audit            # RustSec scan of Cargo.lock
 cargo build --release --features gui
 ```
 
-## What is covered (29 tests)
+## What is covered (33 tests)
 
 - Version ordering (padding, prerelease) and range specs incl. `!=`.
 - Registry `.reg` Uninstall export parsing; inventory dedup/sorting.
@@ -27,8 +27,13 @@ cargo build --release --features gui
 - Reports: CSV quoting, HTML escaping (no script injection via CVE text).
 - Feeds: pure NVD/OSV/KEV parsers; one real HTTP round-trip against a local
   one-shot mock server (`fetch_kev_over_mock_http`). No test uses the internet.
-- Store: SQLite round-trip (CVE upsert, scan save, settings, baseline) and an
+- Store: SQLite round-trip (CVE upsert incl. multi-product composite PK,
+  scan save + retention prune, settings, baseline, empty-DB handling) and an
   SQL-injection string stored verbatim as data (parameterised queries).
+- Security regressions: CVE-id URL-injection validation, symlink escape in
+  integrity walking, CSV formula injection, NVD multi-product parsing.
+- External tools (see docs/SECURITY_AUDIT_REPORT.md): gitleaks (no leaks),
+  cargo deny (advisories/bans/licenses/sources ok with deny.toml).
 
 ## Windows-only verification still required
 

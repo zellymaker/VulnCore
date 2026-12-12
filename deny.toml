@@ -1,0 +1,75 @@
+# cargo-deny configuration (see docs/SECURITY_AUDIT_REPORT.md).
+# Permissive licenses allowed project-wide. Slint crates carry
+# "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR
+#  LicenseRef-Slint-Software-3.0" — excepted explicitly per crate below so
+# the license obligation is visible, not silently accepted. Distributing
+# the GUI binary requires complying with one of those Slint licenses.
+
+[licenses]
+allow = [
+    "0BSD",
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+]
+confidence-threshold = 0.8
+
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "slint"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "slint-build"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "slint-macros"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0", "MIT"]
+name = "i-slint-common"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-compiler"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-core"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-core-macros"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-backend-selector"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-backend-winit"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-backend-linuxkms"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-backend-testing"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-renderer-femtovg"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-renderer-skia"
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+name = "i-slint-renderer-software"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,5 +1,9 @@
 # Security review of VulnCore itself
 
+> Полный отчёт глубокого аудита 2026-12-13 (15 находок, 13 исправлено):
+> `docs/SECURITY_AUDIT_REPORT.md`. Приватность и потоки данных:
+> `docs/PRIVACY.md`.
+
 Scope: the diagnostic tool must not become an attack surface. Reviewed
 2026-12-12 against spec §7 of the current `волнкор.md`.
 

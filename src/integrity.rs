@@ -43,20 +43,29 @@ fn walk(
     excludes: &[String],
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+    // NOTE: entry.file_type() does not follow links. Symlinks (incl.
+    // Windows junctions/reparse points, reported as symlinks by
+    // DirEntry::file_type on Unix and via metadata on Windows) and special
+    // files are skipped entirely: following them could escape `root` and
+    // hash arbitrary files outside the scanned tree (CWE-59).
+    let mut entries: Vec<(PathBuf, std::fs::FileType)> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter_map(|e| {
+            e.ok()
+                .and_then(|e| e.file_type().ok().map(|ft| (e.path(), ft)))
+        })
         .collect();
-    entries.sort();
-    for p in entries {
-        if is_excluded(root, &p, excludes) {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, ft) in entries {
+        if is_excluded(root, &p, excludes) || ft.is_symlink() {
             continue;
         }
-        if p.is_dir() {
+        if ft.is_dir() {
             walk(root, &p, excludes, out)?;
-        } else {
+        } else if ft.is_file() {
             out.push(p);
         }
+        // sockets/FIFOs/devices: skipped, never opened.
     }
     Ok(())
 }
@@ -161,5 +170,21 @@ mod tests {
             kind: ChangeKind::Added
         }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_is_not_followed() {
+        let dir = tmp("integrity-link");
+        let outside = tmp("integrity-outside");
+        std::fs::write(outside.join("secret.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), dir.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("linkdir")).unwrap();
+        std::fs::write(dir.join("real.txt"), b"real").unwrap();
+        let base = create_baseline(&dir).unwrap();
+        assert_eq!(base.len(), 1, "only the real file is baselined: {base:?}");
+        assert!(base.contains_key("real.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

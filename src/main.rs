@@ -48,6 +48,20 @@ fn excludes(args: &[String]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Read a user-supplied file with a hard cap (256 MiB): cache/posture/
+/// baseline files are operator-provided, but a corrupt or hostile file
+/// must not be slurped whole into memory.
+fn read_capped(path: &str) -> Result<String> {
+    const MAX: u64 = 256 * 1024 * 1024;
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {path}"))?;
+    anyhow::ensure!(
+        meta.len() <= MAX,
+        "{path}: file exceeds {} MiB cap, refusing to load",
+        MAX / 1024 / 1024
+    );
+    std::fs::read_to_string(path).with_context(|| format!("reading {path}"))
+}
+
 fn first_positional(args: &[String]) -> Option<&str> {
     args.iter()
         .find(|a| !a.starts_with('-'))
@@ -59,10 +73,16 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest: &[String] = if args.len() > 1 { &args[1..] } else { &[] };
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: failed to start async runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let result: Result<String> = match cmd {
         "scan" => rt.block_on(cmd_scan(rest)),
         "sync" => rt.block_on(cmd_sync(rest)),
@@ -102,12 +122,12 @@ async fn cmd_scan(args: &[String]) -> Result<String> {
         entries.extend(installed);
     }
     if let Some(reg) = arg(args, "--registry-export") {
-        let text = std::fs::read_to_string(reg).with_context(|| format!("reading {reg}"))?;
+        let text = read_capped(reg)?;
         entries.extend(inventory::parse_reg_export(&text));
     }
     entries = inventory::dedup(entries);
     let (cves, source): (Vec<CveRecord>, String) = if let Some(f) = arg(args, "--cve-db") {
-        let text = std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?;
+        let text = read_capped(f)?;
         let v: Vec<CveRecord> =
             serde_json::from_str(&text).with_context(|| format!("parsing {f}"))?;
         (v.clone(), format!("local-cache:{f} ({} records)", v.len()))
@@ -122,6 +142,9 @@ async fn cmd_scan(args: &[String]) -> Result<String> {
     if let Some(db) = arg(args, "--db") {
         let store = Store::open(db).await?;
         let id = store.save_scan(&report).await?;
+        if let Err(e) = store.prune_old_scans(100).await {
+            tracing::warn!(error = %e, "scan retention prune failed");
+        }
         tracing::info!(scan_id = id, "scan saved to database");
     }
     let body = match arg(args, "--format") {
@@ -166,7 +189,7 @@ async fn cmd_sync(args: &[String]) -> Result<String> {
                     continue;
                 }
                 let ecosystem = match e.source.as_str() {
-                    "cargo-lock" => "Cargo",
+                    "cargo-lock" => "crates.io", // OSV ecosystem name for RustSec
                     "requirements-txt" | "poetry-lock" | "pipenv-lock" => "PyPI",
                     s if s.starts_with("npm") || s.starts_with("yarn") || s.starts_with("pnpm") => {
                         "npm"
@@ -248,7 +271,7 @@ fn cmd_baseline(args: &[String]) -> Result<String> {
 fn cmd_check_baseline(args: &[String]) -> Result<String> {
     let dir = first_positional(args).context("check-baseline needs a directory")?;
     let f = arg(args, "--baseline").context("check-baseline needs --baseline <file.json>")?;
-    let text = std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?;
+    let text = read_capped(f)?;
     let base: integrity::Baseline =
         serde_json::from_str(&text).with_context(|| format!("parsing {f}"))?;
     let changes = integrity::compare_baseline_excluding(Path::new(dir), &base, &excludes(args))
@@ -266,7 +289,7 @@ fn cmd_check_baseline(args: &[String]) -> Result<String> {
 async fn cmd_audit(args: &[String]) -> Result<String> {
     let posture = match arg(args, "--posture") {
         Some(f) => {
-            let text = std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?;
+            let text = read_capped(f)?;
             serde_json::from_str(&text).with_context(|| format!("parsing {f}"))?
         }
         None => vulncore::windows_audit::probe(),
