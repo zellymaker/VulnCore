@@ -42,6 +42,11 @@ jobs:
   security:
     name: cargo audit / deny / gitleaks
     runs-on: ubuntu-latest
+    # audit-check reports its result as a check-run annotation; that is
+    # the one write permission this workflow needs.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
         with:
