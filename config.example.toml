@@ -1,0 +1,24 @@
+# VulnCore configuration (documented keys).
+#
+# The current build reads configuration from CLI flags and environment
+# variables; this file documents the effective settings and equivalents.
+# Copy the intent, not the file: there is no config-file loader yet.
+
+# NVD API key for `vulncore sync nvd ...` (optional; unauthenticated
+# requests are rate-limited by NVD). Set in the environment, never commit:
+#   setx NVD_API_KEY "your-key"        (Windows)
+#   export NVD_API_KEY="your-key"      (Linux/macOS)
+
+# Log verbosity for CLI and GUI (tracing env filter):
+#   RUST_LOG=info vulncore scan .
+#   RUST_LOG=vulncore=debug vulncore-gui
+
+# CVE cache file used by scan when --cve-db is not passed (GUI looks for
+# ./cve-cache.json; CLI prefers --db when given):
+#   vulncore sync kev --out cve-cache.json
+#   vulncore sync osv . --db vulncore.db
+
+# SQLite database path (created on first use):
+#   vulncore scan . --db vulncore.db
+#   vulncore history --db vulncore.db
+#   vulncore findings --db vulncore.db

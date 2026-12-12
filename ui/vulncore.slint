@@ -1,0 +1,146 @@
+import { Button, ScrollView } from "std-widgets.slint";
+
+// VulnCore desktop UI (Slint). Dark professional dashboard per spec section 5.
+// Every button is wired in src/bin/vulncore-gui.rs to real library calls;
+// lists start empty (no demo data).
+export component MainWindow inherits Window {
+    title: "VulnCore";
+    width: 1100px;
+    height: 700px;
+    background: #16181d;
+
+    in-out property <string> status-text: "Ready. Press Scan Now to inventory this directory.";
+    in-out property <int> page: 0;
+    in-out property <string> inventory-count: "-";
+    in-out property <string> findings-count: "-";
+    in-out property <string> critical-count: "-";
+    in-out property <string> audit-count: "-";
+    in property <[string]> inventory-items;
+    in property <[string]> findings-items;
+    in property <[string]> audit-items;
+    in property <[string]> history-items;
+    in property <[string]> integrity-items;
+    in-out property <string> settings-text: "";
+
+    callback scan-now;
+    callback export-report;
+    callback refresh-audit;
+    callback clear-results;
+    callback refresh-history;
+    callback check-integrity;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+
+        Text {
+            text: "VULNCORE — Vulnerability Intelligence";
+            color: #ffffff;
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Dashboard"; clicked => { root.page = 0; } }
+            Button { text: "Software Inventory"; clicked => { root.page = 1; } }
+            Button { text: "Vulnerabilities"; clicked => { root.page = 2; } }
+            Button { text: "Windows Audit"; clicked => { root.page = 3; } }
+            Button { text: "Integrity"; clicked => { root.page = 4; root.check-integrity(); } }
+            Button { text: "History"; clicked => { root.page = 5; root.refresh-history(); } }
+            Button { text: "Reports"; clicked => { root.page = 6; } }
+            Button { text: "Settings"; clicked => { root.page = 7; } }
+            Button { text: "Scan Now"; clicked => { root.scan-now(); } }
+            Button { text: "Refresh Audit"; clicked => { root.refresh-audit(); } }
+            Button { text: "Export Report"; clicked => { root.export-report(); } }
+            Button { text: "Clear"; clicked => { root.clear-results(); } }
+        }
+
+        if root.page == 0: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Installed software: " + root.inventory-count; color: #e8e8e8; }
+                Text { text: "Findings: " + root.findings-count; color: #e8e8e8; }
+                Text { text: "Critical: " + root.critical-count; color: #ff6b5e; }
+                Text { text: "Audit checks: " + root.audit-count; color: #e8e8e8; }
+            }
+            Text {
+                text: "Scans the current directory (Cargo.lock, package.json/lock, yarn.lock, pnpm-lock.yaml, requirements.txt, poetry.lock, Pipfile.lock, NuGet) plus, on Windows, the installed-software registry inventory. Findings come from ./cve-cache.json or ./vulncore.db when present; no demo data is shown.";
+                color: #9aa0aa;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.page == 1: ScrollView {
+            VerticalLayout {
+                for row in root.inventory-items: Text { text: row; color: #e8e8e8; }
+                if root.inventory-items.length == 0: Text {
+                    text: "No inventory yet. Press Scan Now.";
+                    color: #9aa0aa;
+                }
+            }
+        }
+
+        if root.page == 2: ScrollView {
+            VerticalLayout {
+                for row in root.findings-items: Text { text: row; color: #e8e8e8; }
+                if root.findings-items.length == 0: Text {
+                    text: "No findings. A finding needs a CVE cache (sync kev/nvd/osv with the CLI) and a vendor+product match.";
+                    color: #9aa0aa;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.page == 3: ScrollView {
+            VerticalLayout {
+                for row in root.audit-items: Text { text: row; color: #e8e8e8; }
+                if root.audit-items.length == 0: Text {
+                    text: "No audit yet. Press Refresh Audit. UNKNOWN means the value could not be read on this host.";
+                    color: #9aa0aa;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.page == 4: ScrollView {
+            VerticalLayout {
+                for row in root.integrity-items: Text { text: row; color: #e8e8e8; }
+                if root.integrity-items.length == 0: Text {
+                    text: "Press Integrity to compare this directory against ./baseline.json (create one with: vulncore baseline . --out baseline.json).";
+                    color: #9aa0aa;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.page == 5: ScrollView {
+            VerticalLayout {
+                for row in root.history-items: Text { text: row; color: #e8e8e8; }
+                if root.history-items.length == 0: Text {
+                    text: "No scan history. Run a CLI scan with --db vulncore.db first.";
+                    color: #9aa0aa;
+                }
+            }
+        }
+
+        if root.page == 6: VerticalLayout {
+            spacing: 8px;
+            Text { text: "Reports are generated from the current directory scan as JSON and HTML (Export Report button). PDF: open the HTML report in a browser and Print to PDF."; color: #e8e8e8; wrap: word-wrap; }
+            Button { text: "Export Report"; clicked => { root.export-report(); } }
+        }
+
+        if root.page == 7: ScrollView {
+            VerticalLayout {
+                Text { text: root.settings-text; color: #e8e8e8; wrap: word-wrap; }
+            }
+        }
+
+        Text {
+            text: root.status-text;
+            color: #9aa0aa;
+            wrap: word-wrap;
+        }
+    }
+}

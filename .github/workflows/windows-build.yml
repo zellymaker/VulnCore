@@ -1,0 +1,36 @@
+name: windows-build
+
+# Builds Windows x64 binaries on a windows-latest runner (MSVC target).
+# Uploads workflow artifacts only. Publishing a release requires a separate,
+# explicit maintainer action — this workflow never creates a GitHub release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (MSVC, x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Test
+        run: cargo test --all-features
+      - name: Build release (GUI + CLI)
+        run: cargo build --release --features gui --target x86_64-pc-windows-msvc
+      - name: Stage artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/vulncore-gui.exe dist/VulnCore.exe
+          Copy-Item target/x86_64-pc-windows-msvc/release/vulncore.exe dist/vulncore.exe
+          Copy-Item README.md, LICENSE -ErrorAction SilentlyContinue dist/ -ErrorAction SilentlyContinue
+          Get-FileHash dist/*.exe -Algorithm SHA256 | Format-Table | Out-String | Set-Content dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VulnCore-Windows-x64
+          path: dist/

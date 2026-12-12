@@ -1,6 +1,6 @@
 [package]
 name = "vulncore"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Local Windows vulnerability intelligence engine: software inventory, CVE correlation, dependency audit, risk scoring, integrity monitoring"
@@ -10,6 +10,37 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "tls-rustls"] }
+sysinfo = "0.32"
+slint = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+] }
+
+[build-dependencies]
+slint-build = "1"
+
+[features]
+default = []
+gui = ["dep:slint"]
+
+[[bin]]
+name = "vulncore"
+path = "src/main.rs"
+
+[[bin]]
+name = "vulncore-gui"
+path = "src/bin/vulncore-gui.rs"
+required-features = ["gui"]
 
 [profile.release]
 lto = true

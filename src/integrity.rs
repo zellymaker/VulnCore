@@ -29,15 +29,31 @@ fn rel(root: &Path, p: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn is_excluded(root: &Path, p: &Path, excludes: &[String]) -> bool {
+    let r = rel(root, p);
+    excludes.iter().any(|x| {
+        let x = x.trim_end_matches('/');
+        r == x || r.starts_with(&format!("{x}/")) || r.contains(x)
+    })
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    excludes: &[String],
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     entries.sort();
     for p in entries {
+        if is_excluded(root, &p, excludes) {
+            continue;
+        }
         if p.is_dir() {
-            walk(&p, out)?;
+            walk(root, &p, excludes, out)?;
         } else {
             out.push(p);
         }
@@ -48,8 +64,13 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// Hash every file under `root` (recursive, sorted). Unknown hashes are data,
 /// never a malware verdict — this module only reports *change*.
 pub fn create_baseline(root: &Path) -> Result<Baseline, String> {
+    create_baseline_excluding(root, &[])
+}
+
+/// Baseline with path exclusions (relative prefixes or substrings, e.g. `target`, `*.log` dirs).
+pub fn create_baseline_excluding(root: &Path, excludes: &[String]) -> Result<Baseline, String> {
     let mut files = Vec::new();
-    walk(root, &mut files)?;
+    walk(root, root, excludes, &mut files)?;
     let mut base = Baseline::new();
     for f in files {
         base.insert(rel(root, &f), sha256_file(&f)?);
@@ -71,7 +92,15 @@ pub struct Change {
 }
 
 pub fn compare_baseline(root: &Path, baseline: &Baseline) -> Result<Vec<Change>, String> {
-    let now = create_baseline(root)?;
+    compare_baseline_excluding(root, baseline, &[])
+}
+
+pub fn compare_baseline_excluding(
+    root: &Path,
+    baseline: &Baseline,
+    excludes: &[String],
+) -> Result<Vec<Change>, String> {
+    let now = create_baseline_excluding(root, excludes)?;
     let mut changes = Vec::new();
     for (path, hash) in &now {
         match baseline.get(path) {

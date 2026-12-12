@@ -14,6 +14,33 @@ pub struct AuditFinding {
     pub check: String,
     pub status: CheckStatus,
     pub detail: String,
+    #[serde(default)]
+    pub recommendation: String,
+}
+
+fn recommendation_for(check: &str, status: CheckStatus) -> String {
+    match status {
+        CheckStatus::Pass => "No action required.".into(),
+        CheckStatus::Unknown => {
+            "Re-run on Windows with read access to the relevant registry keys/APIs, or supply an observed posture JSON.".into()
+        }
+        _ => match check {
+            "defender_enabled" | "defender_realtime" => {
+                "Open Windows Security > Virus & threat protection and re-enable protection (admin required).".into()
+            }
+            "firewall_domain" | "firewall_private" | "firewall_public" => {
+                "Enable the Windows Firewall profile in Windows Defender Firewall settings (admin required).".into()
+            }
+            "uac_enabled" => "Re-enable UAC in Control Panel > User Accounts (admin required).".into(),
+            "secure_boot" => "Enable Secure Boot in UEFI firmware setup; check OEM documentation.".into(),
+            "tpm_present" => "Enable TPM in firmware (PCH/Firmware TPM) if the hardware supports it.".into(),
+            "bitlocker_enabled" => "Enable BitLocker on the OS drive via Settings > Privacy & security > Device encryption.".into(),
+            "remote_desktop" => "Disable Remote Desktop if unused, or require NLA and strong authentication.".into(),
+            "smb1" => "Disable SMBv1 (Windows Features / LanmanServer SMB1=0) and use SMB 2/3.".into(),
+            "windows_update" => "Run Windows Update and install pending security updates.".into(),
+            _ => "Review the setting in Windows Security / Group Policy.".into(),
+        },
+    }
 }
 
 /// Observed posture. `None` = could not be read (no privilege / API absent):
@@ -58,16 +85,19 @@ fn good(
             check: name.into(),
             status: CheckStatus::Unknown,
             detail: format!("{name}: could not be determined on this host"),
+            recommendation: recommendation_for(name, CheckStatus::Unknown),
         },
         Some(x) if x == want_true => AuditFinding {
             check: name.into(),
             status: CheckStatus::Pass,
             detail: detail_true.into(),
+            recommendation: recommendation_for(name, CheckStatus::Pass),
         },
         _ => AuditFinding {
             check: name.into(),
             status: CheckStatus::Fail,
             detail: detail_false.into(),
+            recommendation: recommendation_for(name, CheckStatus::Fail),
         },
     }
 }
@@ -164,14 +194,65 @@ pub fn evaluate(p: &SystemPosture) -> Vec<AuditFinding> {
     ]
 }
 
-/// Probe the host. Windows-native probing via windows-rs is roadmap phase 3;
-/// on any other host every field stays `None` (UNKNOWN), which is honest.
+/// Host facts via sysinfo (works on any OS; used for report headers).
+pub fn system_info() -> serde_json::Value {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_all();
+    serde_json::json!({
+        "os_name": sysinfo::System::name(),
+        "os_version": sysinfo::System::os_version(),
+        "kernel_version": sysinfo::System::kernel_version(),
+        "cpu_count": sys.cpus().len(),
+        "total_memory_bytes": sys.total_memory(),
+    })
+}
+
+/// Probe the host via the Windows registry (windows-rs, read-only).
+/// Fields that need firmware/TBS/COM (Secure Boot, TPM, BitLocker volume
+/// state, Windows Update agent) stay `None` => UNKNOWN rather than guessed;
+/// see docs/WINDOWS.md. On non-Windows hosts everything is UNKNOWN.
 pub fn probe() -> SystemPosture {
     #[cfg(windows)]
     {
-        // TODO(phase-3): Defender quiries via WMI/registry, firewall via
-        // INetFwPolicy2 COM, Secure Boot via firmware variable, TPM via TBS.
-        SystemPosture::default()
+        use crate::platform::reg_dword_at as dword;
+        let fw = |profile: &str| {
+            dword(
+                &format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\{profile}"),
+                "EnableFirewall",
+            )
+            .map(|v| v != 0)
+        };
+        SystemPosture {
+            defender_enabled: dword(
+                "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender",
+                "DisableAntiSpyware",
+            )
+            .map(|v| v == 0),
+            defender_realtime: dword(
+                "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Real-Time Protection",
+                "DisableRealtimeMonitoring",
+            )
+            .map(|v| v == 0),
+            firewall_domain: fw("DomainProfile"),
+            firewall_private: fw("PrivateProfile"),
+            firewall_public: fw("PublicProfile"),
+            uac_enabled: dword(
+                "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                "EnableLUA",
+            )
+            .map(|v| v != 0),
+            remote_desktop_enabled: dword(
+                "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server",
+                "fDenyTSConnections",
+            )
+            .map(|v| v == 0),
+            smb1_enabled: dword(
+                "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+                "SMB1",
+            )
+            .map(|v| v != 0),
+            ..Default::default()
+        }
     }
     #[cfg(not(windows))]
     {

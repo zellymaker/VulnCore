@@ -1,67 +1,57 @@
 # VulnCore roadmap
 
-## Audit of the starting state (2026-12-12)
+Status as of 0.2.0 (2026-12-12). Spec history: the original master prompt
+(phase-1 MVP) was replaced by the user's rewritten `волнкор.md` demanding
+full completion of all phases plus a Windows `.exe` release; this roadmap
+tracks that completion honestly.
 
-- Directory contained only `волнкор.md` (the master prompt). No code, no git repo.
-- Dev host: Linux x86_64, Rust 1.100 preinstalled, network to crates.io available.
-- Windows target (`x86_64-pc-windows-*`) NOT installed; Windows-only behaviour is
-  therefore `cfg(windows)`-gated and pure logic is verified on Linux.
-- Product spec: Rust-only, Slint GUI, SQLx/SQLite, NVD/CISA-KEV/OSV intel,
-  Windows inventory + security audit, dependency audit, integrity, remediation,
-  reporting. Full spec in `волнкор.md` §1–§18.
+## Phase 1 — MVP core (done, 0.1.0)
 
-Decision (ponytail): ship the testable core first as a CLI, GUI/DB/network
-sync as later phases on top of the same library. No empty modules, no fake
-data: anything not implemented returns an explicit error/TODO or UNKNOWN.
+- [x] `version`, `inventory` (.reg parser), `vuln` CPE/CVE correlation, `risk`
+- [x] `deps` (Cargo.lock, requirements.txt, package.json), `integrity`, `report` (JSON/CSV), CLI
 
-## Phase 1 — MVP core (done in this change)
+## Phase 2 — Intelligence feeds (done, 0.2.0)
 
-- [x] `version` — dotted versions, prerelease ordering, range specs (`>=1,<2`, `=`, `!=`)
-- [x] `inventory` — `SoftwareEntry`, dedup/normalisation, `.reg` Uninstall export parser
-      (HKLM/HKCU/WOW6432Node exports), honest error on non-Windows hosts
-- [x] `vuln` — `CveRecord` (NVD/OSV/KEV-shaped JSON cache), CPE 2.3 parsing,
-      correlation statuses CONFIRMED/POTENTIAL/NEEDS_VERIFICATION/NOT_AFFECTED/UNKNOWN.
-      Name-only matches are never CONFIRMED (vendor must also match).
-- [x] `risk` — documented formula: `clamp(CVSS + KEV?2, 0, 10) * confidence`;
-      unknown CVSS + not KEV = INFORMATIONAL "insufficient data", never inflated
-- [x] `deps` — Cargo.lock, requirements.txt, package.json parsers (read-only)
-- [x] `integrity` — streaming SHA-256, recursive baselines, change detection
-- [x] `windows_audit` — pure posture evaluation; missing data = UNKNOWN, not FAIL
-- [x] `report` — JSON report + CSV with proper quoting
-- [x] CLI — `scan`, `hash`, `baseline`, `check-baseline`, `audit`
-- [x] Tests: unit + known SHA-256 vector; `cargo test`, `cargo clippy`, release build
+- [x] NVD 2.0 client (by CVE id, apiKey from env, CVSS v4/v3.1/v3.0/v2, CPE ranges)
+- [x] OSV client (`/query` per package; Cargo/PyPI/npm/NuGet mapping)
+- [x] CISA KEV catalogue sync (kev=true; correlation stays NEEDS_VERIFICATION without ranges)
+- [x] Timeouts, bounded retry/backoff on 429/5xx, pure parsers, mock-HTTP integration test
+- [x] Offline operation via JSON cache (`--cve-db`) or SQLite (`--db`)
 
-## Phase 2 — Intelligence feeds (next)
+## Phase 3 — Windows-native probing (done in code, runtime verification pending)
 
-- NVD 2.0 API sync (API key from env, rate limit, incremental `lastModStartDate`), cache into local JSON/SQLite
-- OSV bulk/API queries for Rust/Python/Node ecosystems
-- CISA KEV catalogue sync (`kev=true`, date added, due date)
-- Retry/backoff, ETag/`If-Modified-Since`, offline mode already works via `--cve-db`
+- [x] windows-rs registry inventory: HKLM Uninstall, HKLM WOW6432Node, HKCU
+- [x] Auditor probe: Defender (enabled/real-time), Firewall profiles, UAC, RDP, SMB1 via registry
+- [ ] Secure Boot / TPM / BitLocker / Windows Update recency: UNKNOWN by design
+      (firmware variables, TBS, BitLocker CIM, WU Agent API not yet wired) — see docs/WINDOWS.md
+- [ ] Live Windows runtime test of the above (compile-verified for
+      `x86_64-pc-windows-gnu` only; no Windows host in the dev environment)
 
-## Phase 3 — Windows-native probing (windows-rs, cfg(windows))
+## Phase 4 — Persistence (done, 0.2.0)
 
-- Registry Uninstall enumeration HKLM/HKCU/WOW6432Node (replaces `.reg` import)
-- Defender/Firewall (INetFwPolicy2)/UAC/Secure Boot/TPM/BitLocker probes feeding `SystemPosture`
-- Installed updates (Windows Update Agent API), services, startup entries
-- Requires `rustup target add x86_64-pc-windows-gnu` (or MSVC) + a Windows host for smoke tests
+- [x] SQLite via SQLx 0.9: software, cves, scans, findings, audit_results,
+      baselines+files, settings; indexes; transactions; parameterised queries
+- [x] CLI: `scan --db`, `sync ... --db`, `history`, `findings`
 
-## Phase 4 — Persistence (SQLite via SQLx)
+## Phase 5 — GUI (done, 0.2.0)
 
-- Tables: software, cves, findings, baselines, audit_log; migrations in `migrations/`
-- Replaces file-based CVE cache; indexes on (vendor, product), cve_id
+- [x] Slint desktop app (`--features gui`): Dashboard, Inventory/Dependencies,
+      Vulnerabilities, Windows Audit, Integrity, History, Reports, Settings
+- [x] All controls wired to real library calls; no demo data; empty states shown
 
-## Phase 5 — GUI (Slint)
+## Phase 6 — Remediation (report-only, by design)
 
-- Dashboard/inventory/findings/remediation/reports/settings per spec §12
-- Consumes this library crate unchanged; scan runs off the UI thread (tokio tasks + cancellation)
+- [x] Per-finding recommendations (fixed version / vendor advisory) in JSON/CSV/HTML
+- [x] Per-check recommendations in the Windows audit
+- [ ] Automatic remediation: intentionally absent (spec §7: diagnostic tool,
+      no silent system changes). Any future executor must be opt-in per item
+      with backup + confirmation + audit log.
 
-## Phase 6 — Remediation planner
+## Release (done, 0.2.0)
 
-- Report-only by default; plan preview, backup, confirmation, audit log (spec §11)
-- No automatic destructive action, ever, without explicit per-item confirmation
-
-## Explicit non-goals / safety invariants (spec §14)
-
-No auto-remediation, no PowerShell execution, no registry writes, no credential
-access, no hidden persistence. Scanners are read-only; unknown hash != malware;
-unknown posture != vulnerability.
+- [x] Windows x64 GUI + CLI executables cross-built with cargo-zigbuild
+      (`x86_64-pc-windows-gnu`), PE32+ verified, packaged in
+      `release/windows-x64/` with `SHA256SUMS.txt` and a ZIP archive
+- [x] GitHub Actions MSVC build workflow (artifacts only, no publishing)
+- [ ] Code signing (needs maintainer certificate)
+- [ ] Live Windows smoke test of the shipped binaries (no Windows host available here)

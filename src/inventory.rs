@@ -123,21 +123,11 @@ pub fn parse_reg_export(text: &str) -> Vec<SoftwareEntry> {
     dedup(entries)
 }
 
-/// Read installed software on this host.
-/// Windows: roadmap phase 3 (windows-rs Registry `Uninstall` enumeration of
-/// HKLM/HKCU + WOW6432Node). Until then, callers pass a `.reg` export via
-/// [`parse_reg_export`] — no PowerShell, no silent failures.
-#[cfg(not(windows))]
+/// Read installed software on this host: windows-rs Registry `Uninstall`
+/// enumeration (HKLM x64+x86, HKCU) on Windows; `.reg` export import via
+/// [`parse_reg_export`] elsewhere — no PowerShell, no silent failures.
 pub fn enumerate_installed() -> Result<Vec<SoftwareEntry>, String> {
-    Err("Windows inventory requires a Windows host or an imported .reg Uninstall export (--registry-export); dependency inventory works anywhere".to_string())
-}
-
-#[cfg(windows)]
-pub fn enumerate_installed() -> Result<Vec<SoftwareEntry>, String> {
-    // TODO(phase-3): windows-rs RegOpenKeyExW over HKLM\...\Uninstall,
-    // HKLM\...\WOW6432Node\...\Uninstall, HKCU\...\Uninstall. Kept explicit
-    // rather than faked: returning Err marks coverage honestly.
-    Err("TODO phase-3: implement windows-rs Uninstall registry enumeration".to_string())
+    crate::platform::uninstall_entries()
 }
 
 #[cfg(test)]

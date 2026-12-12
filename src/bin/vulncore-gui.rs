@@ -1,0 +1,216 @@
+use std::path::Path;
+use std::rc::Rc;
+use vulncore::deps;
+use vulncore::inventory;
+use vulncore::report::ScanReport;
+use vulncore::risk::RiskLevel;
+use vulncore::vuln::{correlate_all, CveRecord};
+
+slint::include_modules!();
+
+fn run_scan() -> ScanReport {
+    let mut entries = deps::inventory_dir(Path::new("."));
+    if let Ok(installed) = inventory::enumerate_installed() {
+        entries.extend(installed);
+    }
+    entries = inventory::dedup(entries);
+    let (cves, source): (Vec<CveRecord>, String) = match std::fs::read_to_string("cve-cache.json") {
+        Ok(text) => match serde_json::from_str::<Vec<CveRecord>>(&text) {
+            Ok(v) => {
+                let src = format!("local-cache:cve-cache.json ({} records)", v.len());
+                (v, src)
+            }
+            Err(e) => (Vec::new(), format!("cve-cache.json unreadable: {e}")),
+        },
+        Err(_) => (
+            Vec::new(),
+            "no cve-cache.json in current directory (inventory only)".to_string(),
+        ),
+    };
+    let findings = correlate_all(&entries, &cves);
+    ScanReport::new(&source, entries, findings)
+}
+
+fn string_model(rows: Vec<String>) -> Rc<slint::VecModel<slint::SharedString>> {
+    Rc::new(slint::VecModel::from(
+        rows.into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ui = MainWindow::new()?;
+    let info = vulncore::windows_audit::system_info();
+    ui.set_settings_text(
+        format!(
+            "VulnCore {}\nSystem: {}\n\nConfiguration:\n- CVE cache: ./cve-cache.json (or SQLite via CLI sync --db vulncore.db)\n- Database: ./vulncore.db (created by CLI scan/sync --db)\n- Baseline: ./baseline.json (CLI baseline command)\n- NVD API key: NVD_API_KEY environment variable (CLI sync only)\n- Log filter: RUST_LOG environment variable",
+            env!("CARGO_PKG_VERSION"),
+            info
+        )
+        .into(),
+    );
+
+    let weak = ui.as_weak();
+    ui.on_scan_now(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let report = run_scan();
+        let critical = report
+            .findings
+            .iter()
+            .filter(|f| f.risk.level == RiskLevel::Critical)
+            .count();
+        ui.set_inventory_count(report.inventory_count.to_string().into());
+        ui.set_findings_count(report.finding_count.to_string().into());
+        ui.set_critical_count(critical.to_string().into());
+        ui.set_inventory_items(
+            string_model(
+                report
+                    .inventory
+                    .iter()
+                    .map(|e| format!("{} {}  ({})", e.name, e.version, e.source))
+                    .collect(),
+            )
+            .into(),
+        );
+        ui.set_findings_items(
+            string_model(
+                report
+                    .findings
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{} {} {} — {} ({})",
+                            f.cve_id, f.software, f.installed_version, f.status, f.risk.level
+                        )
+                    })
+                    .collect(),
+            )
+            .into(),
+        );
+        ui.set_status_text(
+            format!(
+                "Scan complete: {} inventory items, {} findings. Source: {}",
+                report.inventory_count, report.finding_count, report.intelligence_source
+            )
+            .into(),
+        );
+    });
+
+    let weak = ui.as_weak();
+    ui.on_refresh_audit(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let findings = vulncore::windows_audit::evaluate(&vulncore::windows_audit::probe());
+        ui.set_audit_count(findings.len().to_string().into());
+        ui.set_audit_items(
+            string_model(
+                findings
+                    .iter()
+                    .map(|f| format!("{:?} {} — {}", f.status, f.check, f.detail))
+                    .collect(),
+            )
+            .into(),
+        );
+        ui.set_status_text(
+            "Windows audit refreshed (UNKNOWN = could not be read on this host).".into(),
+        );
+    });
+
+    let weak = ui.as_weak();
+    ui.on_export_report(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let report = run_scan();
+        let json = report.to_json().unwrap_or_default();
+        let html = report.to_html();
+        match (
+            std::fs::write("vulncore-report.json", &json),
+            std::fs::write("vulncore-report.html", &html),
+        ) {
+            (Ok(()), Ok(())) => ui.set_status_text(
+                format!(
+                    "Wrote vulncore-report.json and vulncore-report.html ({} findings).",
+                    report.finding_count
+                )
+                .into(),
+            ),
+            (Err(e), _) | (_, Err(e)) => {
+                ui.set_status_text(format!("Export failed: {e}").into());
+            }
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_refresh_history(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if !Path::new("vulncore.db").exists() {
+            ui.set_status_text(
+                "No vulncore.db in current directory. Run a CLI scan with --db vulncore.db first."
+                    .into(),
+            );
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let lines = match rt {
+            Ok(rt) => rt.block_on(async {
+                match vulncore::store::Store::open("vulncore.db").await {
+                    Ok(store) => match store.list_scans().await {
+                        Ok(scans) => scans.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                        Err(e) => vec![format!("history error: {e}")],
+                    },
+                    Err(e) => vec![format!("database error: {e}")],
+                }
+            }),
+            Err(e) => vec![format!("runtime error: {e}")],
+        };
+        let n = lines.len();
+        ui.set_history_items(string_model(lines).into());
+        ui.set_status_text(format!("Loaded {n} scan history entries from vulncore.db").into());
+    });
+
+    let weak = ui.as_weak();
+    ui.on_check_integrity(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        match std::fs::read_to_string("baseline.json") {
+            Ok(text) => match serde_json::from_str::<vulncore::integrity::Baseline>(&text) {
+                Ok(base) => {
+                    let excludes = vec!["target".to_string(), ".git".to_string()];
+                    match vulncore::integrity::compare_baseline_excluding(Path::new("."), &base, &excludes) {
+                        Ok(changes) => {
+                            let n = changes.len();
+                            ui.set_integrity_items(string_model(
+                                changes.iter().map(|c| format!("{:?} {}", c.kind, c.path)).collect(),
+                            ).into());
+                            ui.set_status_text(
+                                format!("Integrity check done: {n} change(s) vs baseline.json (target/ and .git/ excluded)").into(),
+                            );
+                        }
+                        Err(e) => ui.set_status_text(format!("Integrity check failed: {e}").into()),
+                    }
+                }
+                Err(e) => ui.set_status_text(format!("baseline.json unreadable: {e}").into()),
+            },
+            Err(_) => ui.set_status_text(
+                "No baseline.json in current directory. Create one with: vulncore baseline . --out baseline.json".into(),
+            ),
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_clear_results(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_inventory_items(string_model(Vec::new()).into());
+        ui.set_findings_items(string_model(Vec::new()).into());
+        ui.set_audit_items(string_model(Vec::new()).into());
+        ui.set_history_items(string_model(Vec::new()).into());
+        ui.set_integrity_items(string_model(Vec::new()).into());
+        ui.set_inventory_count("-".into());
+        ui.set_findings_count("-".into());
+        ui.set_critical_count("-".into());
+        ui.set_status_text("Cleared.".into());
+    });
+
+    ui.run()?;
+    Ok(())
+}

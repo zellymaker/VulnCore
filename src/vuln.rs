@@ -94,6 +94,7 @@ pub struct Finding {
     pub patch_available: bool,
     pub source: String,
     pub explanation: String,
+    pub recommendation: String,
 }
 
 impl CveRecord {
@@ -181,6 +182,27 @@ pub fn correlate(entry: &SoftwareEntry, cve: &CveRecord) -> Finding {
         }
     };
     let risk = assess(cve.cvss, cve.kev, entry.detection_confidence, patch);
+    let recommendation =
+        match (&status, &cve.fixed_version) {
+            (MatchStatus::ConfirmedMatch, Some(fixed)) => {
+                format!(
+                    "Upgrade {} from {} to {} (vendor fixed version); verify after update",
+                    entry.name, entry.version, fixed
+                )
+            }
+            (MatchStatus::ConfirmedMatch, None) => format!(
+            "No fixed version published for {}; check vendor advisory{} and isolate the component",
+            cve.id,
+            cve.references.first().map(|r| format!(": {r}")).unwrap_or_default()
+        ),
+            (MatchStatus::NeedsVerification, _) => {
+                "Verify vendor/product/version manually before treating as vulnerable".to_string()
+            }
+            (MatchStatus::PotentialMatch, _) => {
+                "Verify vendor/product/version manually before treating as vulnerable".to_string()
+            }
+            _ => "No action required for this record".to_string(),
+        };
     Finding {
         cve_id: cve.id.clone(),
         software: entry.name.clone(),
@@ -191,6 +213,7 @@ pub fn correlate(entry: &SoftwareEntry, cve: &CveRecord) -> Finding {
         patch_available: patch,
         source: cve.source.clone(),
         explanation: why,
+        recommendation,
     }
 }
 
